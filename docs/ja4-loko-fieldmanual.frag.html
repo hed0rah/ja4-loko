@@ -1,0 +1,327 @@
+<!-- masthead -->
+<div class="masthead">
+  <h1>ja4-loko <em>Field</em> Manual</h1>
+  <div class="subtitle">
+    <span>JA4 · JA4H · JA4T · wire-fidelity · uTLS spoof · eBPF sensor · cross-layer coherence</span>
+  </div>
+  <div class="companion">ja4-loko / loko-spoof / loko-synt / loko-tcspoof // fingerprint at the wire, and the limits of faking it // TLS · HTTP · TCP</div>
+</div>
+
+<!-- sidebar -->
+<nav class="side">
+  <div class="side-brand">ja4-loko <span>//</span> Field Manual</div>
+  <a href="#intro"><span>01</span>Intro</a>
+  <a href="#suite"><span>02</span>JA4+ Decoder</a>
+  <a href="#server"><span>03</span>The Server</a>
+  <a href="#appspoof"><span>04</span>Spoof TLS &amp; HTTP</a>
+  <a href="#sensor"><span>05</span>eBPF Sensor</a>
+  <a href="#forge"><span>06</span>Forge JA4T</a>
+  <a href="#coherence"><span>07</span>Coherence</a>
+  <button class="side-dial" id="sideDial" title="radial section dial">◎ dial</button>
+</nav>
+
+<!-- nav -->
+<div class="nav">
+  <div class="nav-inner">
+    <span class="nav-brand">ja4-loko Field Manual</span>
+    <button class="nav-current" id="navCurrent" title="open section dial (arrow keys switch tabs)">
+      <span class="num" id="navNum">01 //</span> <span id="navLabel">Intro</span> <span class="nav-hint">◎</span>
+    </button>
+  </div>
+</div>
+
+<!-- radial dial -->
+<div class="radial" id="radial">
+  <div class="radial-ring" id="radialRing"></div>
+  <button class="radial-center" id="radialCenter" title="close (Esc)">01</button>
+</div>
+
+<div class="container">
+
+<!-- intro -->
+<section id="intro" data-num="01">
+  <h2>Fingerprint at the <em class="or">Wire</em></h2>
+  <div class="section-bar"></div>
+  <p>ja4-loko is a research rig for the JA4+ network-fingerprint suite (FoxIO): a server that fingerprints whoever connects to it, a toolkit that forges those fingerprints, and a whitepaper on where forgery breaks down. It is organized around a <em>spoofability gradient</em>. Fingerprints get harder to fake as you go down the stack, because control moves from the application to the TLS library to the kernel. <a href="#coherence">Coherence</a> across all layers is the part almost nothing in the wild gets right.</p>
+
+  <h3>What lives where</h3>
+
+  <pre class="diagram"><span class="dim">   ┌──────────────────────────────────────────────────────────────────┐</span>
+   <span class="dim">│</span>  <span class="hi">CLIENT</span>                                    <span class="hi">ja4-loko SERVER</span>       <span class="dim">│</span>
+   <span class="dim">│</span>                                                                    <span class="dim">│</span>
+   <span class="dim">│</span>  <span class="acc">HTTP request</span>  ───────────────────────►  <span class="acc">JA4H</span>  app layer      <span class="dim">│</span>
+   <span class="dim">│</span>  <span class="acc2">TLS ClientHello</span> ───────────────────►  <span class="acc2">JA4</span>   library layer  <span class="dim">│</span>
+   <span class="dim">│</span>  <span class="acc3">TCP SYN</span>  ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─►  <span class="acc3">JA4T</span>  kernel layer   <span class="dim">│</span>
+   <span class="dim">│</span>                              <span class="dim">▲</span>                                     <span class="dim">│</span>
+   <span class="dim">│</span>              the SYN is gone by accept() <span class="dim">──</span> only eBPF sees it   <span class="dim">│</span>
+   <span class="dim">└──────────────────────────────────────────────────────────────────┘</span>
+
+     <span class="acc">easy to forge</span>  ·  <span class="acc2">moderate (uTLS)</span>  ·  <span class="acc3">hard (kernel owns it)</span></pre>
+
+  <div class="info-box">
+    <strong>The tools</strong>
+    <code>ja4-loko</code> is the server. <code>loko-spoof</code> forges JA4H and JA4. <code>loko-synt</code> crafts arbitrary JA4T SYNs with a raw socket. <code>loko-tcspoof</code> forges JA4T live with eBPF. <code>scripts/coherence.sh</code> runs them together and measures the residue. See the <a href="#server">server</a> to start.
+  </div>
+</section>
+
+<!-- suite -->
+<section id="suite" data-num="02">
+  <h2>The JA4+ <em class="or">Decoder</em></h2>
+  <div class="section-bar"></div>
+  <p>Every JA4+ fingerprint is human-readable: a short prefix of decoded fields, then truncated SHA-256 hashes of sorted lists. Sorting is the design choice that matters, and the reason Chrome's 2023 extension-order randomization broke JA3 but not JA4. GREASE values are stripped everywhere. The three below are the ones you read most often; ja4-loko also computes JA4S, JA4X, JA4TS and JA4L/JA4LS.</p>
+
+  <h3>JA4: the TLS ClientHello</h3>
+
+  <pre class="diagram">   <span class="hi">t 13 d 15 16 h2 _ 8daaf6152771 _ 02713d6af862</span>
+   <span class="dim">│  │ │  │  │  │      │              │</span>
+   <span class="dim">│  │ │  │  │  │      │              └</span> <span class="acc">sha256[:12] of sorted extensions + sigalgs</span>
+   <span class="dim">│  │ │  │  │  │      └</span> <span class="acc">sha256[:12] of sorted cipher suites</span>
+   <span class="dim">│  │ │  │  │  └</span> first ALPN value  <span class="dim">(</span>h2<span class="dim">; 00 = none)</span>
+   <span class="dim">│  │ │  │  └</span> extension count  <span class="dim">(16, counts SNI + ALPN)</span>
+   <span class="dim">│  │ │  └</span> cipher-suite count  <span class="dim">(15)</span>
+   <span class="dim">│  │ └</span> <span class="acc2">d</span> = SNI present  <span class="dim">(</span>i<span class="dim"> = none, connecting to an IP)</span>
+   <span class="dim">│  └</span> TLS version 1.3  <span class="dim">(from supported_versions)</span>
+   <span class="dim">└</span> <span class="acc3">t</span> = TCP  <span class="dim">(</span>q<span class="dim"> = QUIC)</span>
+
+   <span class="dim">quirk: SNI + ALPN are COUNTED in the prefix but EXCLUDED from the</span>
+   <span class="dim">hashed extension list. matched byte-for-byte against FoxIO's pcaps.</span></pre>
+
+  <h3 class="cy">JA4H: the HTTP request</h3>
+
+  <pre class="diagram cy">   <span class="hi">ge 11 c n 05 enus _ hashB _ hashC _ hashD</span>
+   <span class="dim">│  │  │ │ │  │       │       │       │</span>
+   <span class="dim">│  │  │ │ │  │       │       │       └</span> <span class="acc2">sha256[:12] cookie name=value pairs</span>
+   <span class="dim">│  │  │ │ │  │       │       └</span> <span class="acc2">sha256[:12] cookie names</span>
+   <span class="dim">│  │  │ │ │  │       └</span> <span class="acc2">sha256[:12] header names, in order</span>
+   <span class="dim">│  │  │ │ │  └</span> first Accept-Language  <span class="dim">(en-US → enus; 0000 = none)</span>
+   <span class="dim">│  │  │ │ └</span> header count  <span class="dim">(excludes Cookie + Referer)</span>
+   <span class="dim">│  │  │ └</span> <span class="acc2">n</span> = no Referer  <span class="dim">(</span>r<span class="dim"> = present)</span>
+   <span class="dim">│  │  └</span> <span class="acc2">c</span> = Cookie present  <span class="dim">(</span>n<span class="dim"> = none)</span>
+   <span class="dim">│  └</span> HTTP/1.1  <span class="dim">(20 = h2, 30 = h3)</span>
+   <span class="dim">└</span> method  <span class="dim">GET (first two chars, lowercased)</span></pre>
+
+  <h3 class="rd">JA4T: the TCP SYN</h3>
+
+  <pre class="diagram rd">   <span class="hi">64240 _ 2-1-3-1-1-4 _ 1460 _ 8</span>
+   <span class="dim">│       │             │      │</span>
+   <span class="dim">│       │             │      └</span> <span class="acc">window scale</span>  <span class="dim">(option 3 value)</span>
+   <span class="dim">│       │             └</span> <span class="acc">MSS</span>  <span class="dim">(option 2 value)</span>
+   <span class="dim">│       └</span> <span class="acc">TCP option kinds, in wire order</span>
+   <span class="dim">│         2=MSS 4=SACK-perm 8=timestamps 1=NOP 3=wscale 0=EOL/pad</span>
+   <span class="dim">└</span> <span class="acc">TCP window size</span>
+
+   <span class="dim">the option ORDER is the OS tell. this reads as Windows:</span>
+   <span class="hi">windows</span> 64240_2-1-3-1-1-4_1460_8   <span class="hi">ubuntu</span> 65535_2-4-8-1-3_1460_8
+   <span class="hi">macos</span>   65535_2-1-3-1-1-8-4-0-0_1460_6</pre>
+
+  <div class="info-box warn">
+    <strong>Only JA4 is fully open</strong>
+    JA4 (TLS) is BSD-3-clause. JA4S/JA4H/JA4T/JA4X/JA4SSH and the rest are FoxIO License 1.1: fine for research and internal use, not for monetization.
+  </div>
+</section>
+
+<!-- server -->
+<section id="server" data-num="03">
+  <h2>The <em class="cy">Server</em></h2>
+  <div class="section-bar cy"></div>
+  <p>The server sits on a port, serves an HTML page that echoes your own fingerprints, and logs one JSON line per connection. The subtle part is fidelity: computing JA4 from a TLS library's parsed <code>ClientHelloInfo</code> is wrong, because the library strips GREASE, hides extension order, and drops extensions it does not model. ja4-loko peeks the raw ClientHello off the socket, parses it itself, then replays the untouched bytes into the standard stack.</p>
+
+  <h3 class="cy">Peek and replay</h3>
+
+  <pre class="diagram cy">   <span class="hi">TCP conn</span>
+      <span class="dim">│</span>
+      <span class="dim">▼</span>
+   <span class="dim">┌──────────────┐</span>   raw ClientHello bytes   <span class="dim">┌──────────────────┐</span>
+   <span class="dim">│</span> peek record  <span class="dim">├──────────────────────────►│</span> parse + compute  <span class="dim">│</span>
+   <span class="dim">│</span> (buffer it)  <span class="dim">│</span>                          <span class="dim">│</span> <span class="acc2">JA4</span> from wire    <span class="dim">│</span>
+   <span class="dim">└──────┬───────┘</span>                          <span class="dim">└──────────────────┘</span>
+      <span class="dim">│</span> replay the exact bytes
+      <span class="dim">▼</span>
+   <span class="dim">┌──────────────┐</span>   handshake ok   <span class="dim">┌──────────────────┐</span>
+   <span class="dim">│</span> crypto/tls   <span class="dim">├─────────────────►│</span> read HTTP head   <span class="dim">│</span>
+   <span class="dim">│</span> (untouched)  <span class="dim">│</span>  ordered, raw    <span class="dim">│</span> compute <span class="acc2">JA4H</span>     <span class="dim">│</span>
+   <span class="dim">└──────────────┘</span>                  <span class="dim">└──────────────────┘</span></pre>
+
+  <pre><span class="label">shell</span><span class="cm"># JA4 + JA4H</span>
+<span class="fn">go</span> run ./cmd/ja4-loko <span class="flag">-addr</span> :8443
+
+<span class="cm"># + live JA4T from the eBPF sensor (root)</span>
+<span class="kw">sudo</span> <span class="fn">go</span> run ./cmd/ja4-loko <span class="flag">-addr</span> 127.0.0.1:8443 <span class="flag">-iface</span> lo
+
+<span class="cm"># read your own fingerprint</span>
+<span class="fn">curl</span> <span class="flag">-sk</span> https://127.0.0.1:8443/json | <span class="fn">jq</span></pre>
+
+  <div class="info-box cy">
+    <strong>ja4_r</strong>
+    The <code>/json</code> response includes <code>ja4_r</code>, the raw un-hashed JA4: the full sorted cipher and extension lists before hashing, so you can see exactly what the two hashes cover.
+  </div>
+</section>
+
+<!-- appspoof -->
+<section id="appspoof" data-num="04">
+  <h2>Spoof <em class="yl">TLS</em> &amp; HTTP</h2>
+  <div class="section-bar yl"></div>
+  <p>The two upper layers bend to the client. JA4H is trivial: the client fully controls its request, so emitting any target is a matter of writing headers in the right order. JA4 needs uTLS to forge the ClientHello, because stock <code>crypto/tls</code> emits exactly one shape. Both are confirmed by reading the fingerprint back off the server.</p>
+
+  <h3 class="yl">JA4 gradient: one library, six masks</h3>
+
+  <pre><span class="label">loko-spoof -tls all</span><span class="cm"># dial as stock Go, then as each browser</span>
+go-stock   <span class="cm">t13d141000_cbb2034c60b8_e7c285222651  ← every Go program</span>
+chrome     <span class="val">t13d1516h2_8daaf6152771_02713d6af862</span>  <span class="cm">← matches FoxIO's Chrome</span>
+firefox    t13d1715h2_5b57614c22b0_5c2c66f702b0
+safari     t13d2014h2_a09f3c656075_14788d8d241b
+ios        t13d2613h2_2802a3db6c62_845d286b0d67
+edge       t13d1515h2_8daaf6152771_de4a06bb82e3</pre>
+
+  <table>
+    <tr><th>layer</th><th>who controls it</th><th>tool</th><th>cost</th></tr>
+    <tr><td class="meth yl">JA4H</td><td>the client, fully</td><td>ordered header profiles</td><td>trivial</td></tr>
+    <tr><td class="meth yl">JA4</td><td>the TLS library</td><td>uTLS ClientHelloID</td><td>moderate</td></tr>
+    <tr><td class="meth rd"><a href="#forge">JA4T</a></td><td>the kernel</td><td>raw socket / eBPF</td><td>hard</td></tr>
+  </table>
+
+  <pre><span class="label">shell</span><span class="fn">go</span> run ./cmd/loko-spoof <span class="flag">-target</span> 127.0.0.1:8443 <span class="flag">-profile</span> chrome  <span class="cm"># JA4H</span>
+<span class="fn">go</span> run ./cmd/loko-spoof <span class="flag">-target</span> 127.0.0.1:8443 <span class="flag">-tls</span> chrome     <span class="cm"># JA4</span></pre>
+
+  <div class="info-box warn">
+    <strong>Why JA4 is matchable</strong>
+    JA4 sorts its cipher and extension lists, so to match a target you need the right SET, not the right order (unlike JA3). uTLS reproduces the SET, and the forged Chrome JA4 lands on FoxIO's published value exactly.
+  </div>
+</section>
+
+<!-- sensor -->
+<section id="sensor" data-num="05">
+  <h2>The eBPF <em class="cy">Sensor</em></h2>
+  <div class="section-bar cy"></div>
+  <p>JA4 and JA4H come from data the process can see. The transport members cannot: by the time <code>accept()</code> returns, the kernel has completed the handshake and discarded the packet that carries them, the SYN. A tc/clsact program reads it on the way in and stashes the fields in a map keyed by the client, which the server looks up by remote address. It sits on egress as well, because JA4L is measured against the SYN-ACK's send timestamp and an ingress-only hook never sees it.</p>
+
+  <h3 class="cy">Both directions, one map</h3>
+
+  <pre class="diagram cy">   <span class="hi">client SYN</span>       <span class="dim">──►</span> <span class="dim">╔═══════════════╗</span> <span class="dim">──►</span> <span class="acc">JA4T</span>, client TTL, t_syn
+   <span class="dim">win·opts·mss·ws</span>      <span class="dim">║</span>   <span class="acc2">tc/clsact</span>   <span class="dim">║</span>
+   <span class="hi">handshake ACK</span>    <span class="dim">──►</span> <span class="dim">║</span>    <span class="acc2">ingress</span>    <span class="dim">║</span> <span class="dim">──►</span> <span class="acc">JA4L</span> = (ack - synack)/2
+                        <span class="dim">╚═══════╤═══════╝</span>
+                                <span class="dim">│</span>
+                        <span class="dim">┌───────▼──────────────┐</span>
+                        <span class="dim">│</span> ja4lt_map            <span class="dim">│</span> <span class="dim">──►</span> server, by RemoteAddr
+                        <span class="dim">│</span> key = client ip:port <span class="dim">│</span>
+                        <span class="dim">└───────▲──────────────┘</span>
+                                <span class="dim">│</span>
+                        <span class="dim">╔═══════╧═══════╗</span>
+   <span class="hi">our SYN-ACK</span>      <span class="dim">──►</span> <span class="dim">║</span>   <span class="acc2">tc/clsact</span>   <span class="dim">║</span> <span class="dim">──►</span> <span class="acc">JA4TS</span>, <span class="acc">JA4LS</span>, retransmit
+   <span class="hi">our RST</span>          <span class="dim">──►</span> <span class="dim">║</span>    <span class="acc2">egress</span>     <span class="dim">║</span>     ladder, RST delay
+                        <span class="dim">╚═══════════════╝</span></pre>
+
+  <pre><span class="label">shell</span><span class="cm"># the server loads and attaches it for you (root, kernel 6.6+ for TCX)</span>
+<span class="kw">sudo</span> <span class="fn">go</span> run ./cmd/ja4-loko <span class="flag">-addr</span> :8443 <span class="flag">-iface</span> eth0
+
+<span class="cm"># check a change against the verifier without attaching it to anything</span>
+<span class="kw">cd</span> bpf &amp;&amp; <span class="fn">make</span>
+<span class="kw">sudo</span> <span class="fn">bpftool</span> prog loadall ja4lt.bpf.o /sys/fs/bpf/ja4lt_check
+<span class="kw">sudo</span> <span class="fn">rm</span> -rf /sys/fs/bpf/ja4lt_check</pre>
+
+  <div class="info-box cy">
+    <strong>Observe-only</strong>
+    Every path returns <code>TC_ACT_OK</code>: the programs read packets and never drop, redirect or modify them, so attaching in front of a live listener cannot break it. The Go loader embeds the compiled object via <code>bpf2go</code>, so a plain <code>go build</code> needs no clang.
+  </div>
+
+  <div class="info-box">
+    <strong>What only the sensor sees</strong>
+    A client that sends a SYN and never answers the SYN-ACK produces no connection, no TLS and no log line anywhere above the transport layer. The sensor keeps the flow anyway and reports it as <code>event=abandoned_handshake</code>, carrying the client's JA4T and our own retransmit ladder in JA4TS: <code>65160_2-4-8-1-3_1460_10_1-2-4-8</code>, seconds between SYN-ACK sends, with <code>-R&lt;n&gt;</code> on a RST.
+  </div>
+</section>
+
+<!-- forge -->
+<section id="forge" data-num="06">
+  <h2>Forge <em class="rd">JA4T</em></h2>
+  <div class="section-bar rd"></div>
+  <p>The kernel owns the SYN's options, and there is no per-connection socket knob for them. Two ways in: craft the whole SYN in userspace with a raw socket, or rewrite the kernel's SYN on the egress path with eBPF. The crafter gives perfect control for generating any JA4T; the tc rewriter forges live traffic.</p>
+
+  <h3 class="rd">Egress rewrite: Phase A</h3>
+
+  <pre class="diagram rd">   <span class="hi">kernel builds a normal SYN</span>
+        <span class="dim">│</span>
+        <span class="dim">▼</span>
+   <span class="dim">╔════════════════════╗</span>   target from map
+   <span class="dim">║</span> <span class="acc">tc egress hook</span>      <span class="dim">║</span>   {window, mss, wscale}
+   <span class="dim">║</span>                    <span class="dim">║</span>
+   <span class="dim">║</span> rewrite window      <span class="dim">║──►</span> <span class="acc">64240</span>
+   <span class="dim">║</span> rewrite MSS value   <span class="dim">║──►</span> <span class="acc">1460</span>
+   <span class="dim">║</span> rewrite wscale      <span class="dim">║──►</span> <span class="acc">8</span>
+   <span class="dim">║</span> recompute TCP csum  <span class="dim">║</span>   <span class="dim">(SYN has no payload: small, bounded)</span>
+   <span class="dim">╚═════════╤══════════╝</span>
+             <span class="dim">▼</span>
+   <span class="hi">SYN on the wire, values forged</span>  <span class="dim">·  option ORDER unchanged = Phase B</span></pre>
+
+  <pre><span class="label">shell</span><span class="cm"># craft any JA4T with a raw socket (no kernel-stack limits)</span>
+<span class="kw">sudo</span> <span class="fn">go</span> run ./cmd/loko-synt <span class="flag">-target</span> 127.0.0.1:8443 <span class="flag">-profile</span> windows
+
+<span class="cm"># forge JA4T live on every outbound SYN (stays running)</span>
+<span class="kw">sudo</span> <span class="fn">go</span> run ./cmd/loko-tcspoof <span class="flag">-iface</span> lo <span class="flag">-profile</span> windows</pre>
+
+  <div class="info-box danger">
+    <strong>Phase A forges values, not order</strong>
+    Phase A rewrites the window, MSS and wscale in place, which leaves the option order still spelling the real OS. That residue is what Phase B removes.
+  </div>
+
+  <h3 class="rd">Egress rewrite: Phase B</h3>
+
+  <p>Changing which options appear, or the order they appear in, changes the TCP data offset and the segment length. That needs a packet resize, and what makes it tractable is that a SYN has no payload: its options are the packet's tail. <code>-order</code> switches the rewriter to Phase B, which resizes the option area with <code>bpf_skb_change_tail</code>, re-validates every pointer the resize invalidated, rewrites <code>doff</code> and the IP total length, writes the target OS's whole option template from the map, and recomputes both checksums from scratch.</p>
+
+  <pre class="diagram rd">   <span class="dim">baseline</span>  65495_<span class="hi">2-4-8-1-3</span>_65495_10     <span class="dim">real Linux host</span>
+   <span class="dim">Phase A </span>  64240_<span class="hi">2-4-8-1-3</span>_1460_8       <span class="dim">values forged, order leaks</span>
+   <span class="dim">Phase B </span>  64240_<span class="acc">2-1-3-1-1-4</span>_1460_8     <span class="dim">full Windows, order included</span>
+   <span class="dim">target  </span>  64240_2-1-3-1-1-4_1460_8
+
+   on the wire: win 64240, options [mss 1460,nop,wscale 8,nop,nop,sackOK],
+   checksum correct per tcpdump, and the connection completes.</pre>
+
+  <pre><span class="label">shell</span><span class="kw">sudo</span> <span class="fn">go</span> run ./cmd/loko-tcspoof <span class="flag">-iface</span> lo <span class="flag">-profile</span> windows <span class="flag">-order</span></pre>
+
+  <div class="info-box danger">
+    <strong>TX checksum offload</strong>
+    The checksum arithmetic is correct and tcpdump agrees, but locally-generated segments reach tc egress as <code>CHECKSUM_PARTIAL</code>: the kernel has laid down only the pseudo-header sum and expects the NIC to finish it. This program writes the final checksum and cannot clear that offload state from eBPF, so on a NIC with TX offload the hardware adds its own sum on top and the peer drops the packet. Loopback and veth skip checksum validation, which is why tests pass there. On a real interface run <code>ethtool -K &lt;iface&gt; tx off</code> first.
+  </div>
+</section>
+
+<!-- coherence -->
+<section id="coherence" data-num="07">
+  <h2>Cross-layer <em class="rd">Coherence</em></h2>
+  <div class="section-bar rd"></div>
+  <p>Any single fingerprint is forgeable. The defender's advantage is coherence: a spoofed client has to satisfy every layer at once and keep them consistent with the OS and library it claims to be. Different components build those layers (app, TLS library, kernel) and a spoofing toolkit drives them independently, so the seams are measurable.</p>
+
+  <h3 class="rd">Measured: Chrome JA4 + Windows JA4T, Phase A</h3>
+
+  <pre class="diagram rd">   <span class="dim">claimed:  TLS = chrome     TCP target = windows</span>
+
+   <span class="acc2">JA4</span>   t13d1516h2_8daaf6152771_02713d6af862   <span class="hi">→ Chrome, exactly</span>
+
+   <span class="acc">JA4T</span>  observed 64240 <span class="dim">_</span> <span class="hi">2-4-8-1-3</span> <span class="dim">_</span> 1460 <span class="dim">_</span> 8
+         target   64240 <span class="dim">_</span> <span class="hi">2-1-3-1-1-4</span> <span class="dim">_</span> 1460 <span class="dim">_</span> 8
+                  <span class="acc3">forged</span>   <span class="acc3">LEAK</span>        <span class="acc3">forged</span>  <span class="acc3">forged</span>
+
+   <span class="hi">VERDICT: INCOHERENT.</span> window/MSS/wscale forged to Windows, but the
+   option order <span class="hi">2-4-8-1-3</span> still spells Linux. a defender correlating
+   layers catches a Linux box wearing two masks.</pre>
+
+  <div class="info-box">
+    <strong>What the literature actually shows</strong>
+    Read the headline numbers carefully. The AUC 0.998 usually quoted for JA4 was measured over JA4DB, a fingerprint catalog rather than traffic, on a random row split, with the label derived from a field that is also fed in as an input: it prices a lookup table, not a detector. The 0.454 from Fayolle et al. is a 14-class tool-attribution score, not bot versus human, and it is low for the interesting reason: local browser-driving agents ride a real Chrome and share its JA4 exactly. What does hold up is the cross-layer direction. nDPI already ships the hash <code>SHA256(OS-fingerprint, JA4)</code>, and uTLS's own CVEs are cases where its Chrome parrot was detectably unlike real Chrome in ways JA4 itself cannot see.
+  </div>
+
+  <pre><span class="label">shell</span><span class="kw">sudo</span> scripts/coherence.sh chrome windows</pre>
+
+  <div class="info-box danger">
+    <strong>Scope</strong>
+    For authorized security research, testing your own infrastructure, and defensive measurement only. Do not point the spoofing tools at systems you are not authorized to test.
+  </div>
+</section>
+
+</div><!-- /container -->
+
+<div class="footer">
+  <span>JA4-LOKO FIELD MANUAL // FINGERPRINT AT THE WIRE // TLS · HTTP · TCP</span>
+  <span><a href="https://github.com/FoxIO-LLC/ja4">FoxIO-LLC/ja4</a></span>
+</div>
+
+<div class="spine">// intro · decoder · server · spoof · sensor · forge ja4t · coherence //</div>

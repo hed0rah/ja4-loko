@@ -1,0 +1,17 @@
+# manually-built eBPF object (bpf/Makefile). NOTE: the bpf2go-generated
+# internal/sensor/ja4lt_bpfel.o IS committed: it is go:embed'd into the loader.
+/bpf/ja4t.bpf.o
+/bpf/ja4lt.bpf.o
+
+# Go build output
+/ja4-loko
+/loko-spoof
+/dist/
+
+# local test scratch
+/tmp-tests/
+
+# internal running notes / findings log: keep local, out of the (soon-public) repo
+/TODO.md
+docs/node_modules/
+node_modules/
